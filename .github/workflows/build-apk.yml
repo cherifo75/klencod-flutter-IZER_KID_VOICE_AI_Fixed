@@ -1,0 +1,94 @@
+name: Build IZER KID VOICE AI APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ "main", "master" ]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Cache Gradle and Pub
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            ~/.pub-cache
+          key: ${{ runner.os }}-flutter-gradle-${{ hashFiles('**/pubspec.lock', '**/*.gradle*', '**/gradle-wrapper.properties') }}
+          restore-keys: |
+            ${{ runner.os }}-flutter-gradle-
+            ${{ runner.os }}-gradle-
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: "3.47.2"
+          cache: true
+
+      - name: Generate compatible Gradle wrapper
+        shell: bash
+        run: |
+          flutter create --platforms=android --org com.izer --project-name temp_android_scaffold temp_android_scaffold
+          mkdir -p android/gradle
+          cp -R temp_android_scaffold/android/gradle/wrapper android/gradle/
+          cp temp_android_scaffold/android/gradlew android/gradlew
+          cp temp_android_scaffold/android/gradlew.bat android/gradlew.bat
+          chmod +x android/gradlew
+          rm -rf temp_android_scaffold
+
+      - name: Verify Android v2 embedding
+        shell: bash
+        run: |
+          grep -q 'io.flutter.embedding.android.FlutterActivity' android/app/src/main/kotlin/com/izer/izer_kid_voice_ai/MainActivity.kt
+          grep -q 'android:value="2"' android/app/src/main/AndroidManifest.xml
+          if grep -R -n -E 'io\.flutter\.app\.FlutterActivity|PluginRegistry\.Registrar' android/app/src/main; then
+            echo "Legacy Flutter Android embedding reference detected."
+            exit 1
+          fi
+
+      - name: Get dependencies
+        run: flutter pub get
+
+      - name: Analyze
+        run: flutter analyze
+
+      - name: Unit and widget tests
+        run: flutter test
+
+      - name: Build release APK with retry
+        shell: bash
+        run: |
+          for i in 1 2 3; do
+            echo "Attempt $i to build APK..."
+            if flutter build apk --release; then
+              exit 0
+            fi
+            if [ "$i" -lt 3 ]; then
+              SLEEP_TIME=$((i * 25))
+              echo "Build failed (possibly Maven 429 rate limit). Retrying in ${SLEEP_TIME}s..."
+              sleep $SLEEP_TIME
+            fi
+          done
+          exit 1
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: izer-kid-voice-ai-release
+          path: build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
